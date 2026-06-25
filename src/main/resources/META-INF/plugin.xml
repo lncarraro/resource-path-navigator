@@ -1,0 +1,15 @@
+<idea-plugin>
+    <id>com.github.resource-path-navigator</id>
+    <name>Resource Path Navigator</name>
+    <vendor email="lcarraro.oliveira.work@gmail.com">Leonardo C. de Oliveira</vendor>
+    <description>Navigate to classpath resource files via Ctrl+Click on string path expressions, including string concatenations involving compile-time constants and @CsvSource annotation values.</description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <psi.referenceContributor
+                language="JAVA"
+                implementation="com.github.resourcepathnavigator.ResourcePathReferenceContributor"/>
+    </extensions>
+</idea-plugin>
