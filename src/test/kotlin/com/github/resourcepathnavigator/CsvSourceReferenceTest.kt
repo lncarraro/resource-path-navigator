@@ -1,0 +1,111 @@
+package com.github.resourcepathnavigator
+
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiFile
+import com.intellij.testFramework.LightProjectDescriptor
+import com.intellij.testFramework.PsiTestUtil
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
+
+class CsvSourceReferenceTest : BasePlatformTestCase() {
+
+    private lateinit var resourceRoot: VirtualFile
+
+    override fun getProjectDescriptor(): LightProjectDescriptor = LightJavaCodeInsightFixtureTestCase.JAVA_17
+
+    override fun setUp() {
+        super.setUp()
+        resourceRoot = myFixture.tempDirFixture.findOrCreateDir("resources")
+        PsiTestUtil.addSourceRoot(myFixture.module, resourceRoot)
+
+        // Stub so @CsvSource resolves in the test project
+        myFixture.addFileToProject(
+            "org/junit/jupiter/params/provider/CsvSource.java",
+            """
+            package org.junit.jupiter.params.provider;
+            import java.lang.annotation.*;
+            @Target(ElementType.METHOD)
+            @Retention(RetentionPolicy.RUNTIME)
+            public @interface CsvSource {
+                String[] value();
+            }
+            """.trimIndent()
+        )
+    }
+
+    override fun tearDown() {
+        try {
+            PsiTestUtil.removeSourceRoot(myFixture.module, resourceRoot)
+        } finally {
+            super.tearDown()
+        }
+    }
+
+    fun `test resolves path column in CsvSource row to resource file`() {
+        myFixture.addFileToProject(
+            "resources/scenarios/reteste/failure/01-corpo-obrigatorio/actual.json", "{}"
+        )
+
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({ "retestes ausente, failure/01-corpo-obrigatorio/actual.js<caret>on" })
+                void test(String desc, String path) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference at caret", ref)
+        assertEquals("actual.json", (ref!!.resolve() as PsiFile).name)
+    }
+
+    fun `test resolves multiple rows each with a path column`() {
+        myFixture.addFileToProject("resources/scenarios/reteste/failure/04-lista-vazia/actual.json", "{}")
+
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({
+                    "lista vazia, failure/04-lista-vazia/actual.js<caret>on"
+                })
+                void test(String desc, String path) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference at caret", ref)
+        assertEquals("actual.json", (ref!!.resolve() as PsiFile).name)
+    }
+
+    fun `test non-path column does not produce a resolving reference`() {
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({ "retestes ausa<caret>nte, failure/01/actual.json" })
+                void test(String desc, String path) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertTrue(
+            "Descriptive text column should not resolve",
+            ref == null || ref.resolve() == null
+        )
+    }
+
+    fun `test CsvSource path with no matching file does not resolve`() {
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({ "desc, failure/nonexistent/actual.js<caret>on" })
+                void test(String desc, String path) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertTrue(
+            "Path to nonexistent file should not resolve",
+            ref == null || ref.resolve() == null
+        )
+    }
+}
