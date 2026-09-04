@@ -44,7 +44,7 @@ class ResourcePathReferenceProvider : PsiReferenceProvider() {
             ?: return PsiReference.EMPTY_ARRAY
 
         val range = TextRange(1, literal.textLength - 1)
-        return arrayOf(ResourcePathReference(literal, range) { file })
+        return arrayOf(ResourcePathReference(literal, range) { listOf(file) })
     }
 
     private fun findRootConcatExpression(expr: PsiExpression): PsiExpression {
@@ -73,7 +73,7 @@ class ResourcePathReferenceProvider : PsiReferenceProvider() {
                 // +1 to account for the opening quote of the string literal element
                 val rangeInElement = TextRange(startInValue + 1, startInValue + trimmed.length + 1)
                 refs.add(ResourcePathReference(literal, rangeInElement) {
-                    ResourceFileResolver.resolveByPathSuffix(literal.project, trimmed)
+                    ResourceFileResolver.resolveAll(literal.project, trimmed)
                 })
             }
             posInValue += rawCol.length + 1 // +1 for the comma separator
@@ -82,8 +82,11 @@ class ResourcePathReferenceProvider : PsiReferenceProvider() {
         return refs.toTypedArray()
     }
 
-    private fun isPathLike(s: String): Boolean =
-        s.contains('/') && RESOURCE_EXTENSIONS.any { s.endsWith(it) }
+    private fun isPathLike(s: String): Boolean {
+        if (!s.contains('/')) return false
+        val lastSegment = s.substringAfterLast('/')
+        return RESOURCE_EXTENSIONS.any { s.endsWith(it) } || !lastSegment.contains('.')
+    }
 
     companion object {
         private val RESOURCE_EXTENSIONS = setOf(

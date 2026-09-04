@@ -4,6 +4,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
 
@@ -17,7 +18,20 @@ object ResourceFileResolver {
             ?.toPsiFile(project)
     }
 
-    fun resolveByPathSuffix(project: Project, suffix: String): PsiFile? {
+    fun resolveAll(project: Project, suffix: String): List<PsiElement> {
+        val file = resolveByPathSuffix(project, suffix)
+        if (file != null) return listOf(file)
+
+        return sourceRoots(project)
+            .mapNotNull { root -> findDirectoryBySuffix(root, suffix.trimStart('/')) }
+            .firstOrNull()
+            ?.children
+            ?.filter { !it.isDirectory }
+            ?.mapNotNull { it.toPsiFile(project) }
+            ?: emptyList()
+    }
+
+    private fun resolveByPathSuffix(project: Project, suffix: String): PsiFile? {
         val cleanSuffix = suffix.trimStart('/')
         return sourceRoots(project)
             .mapNotNull { root -> findBySuffix(root, cleanSuffix) }
@@ -40,6 +54,21 @@ object ResourceFileResolver {
                     val rel = VfsUtilCore.getRelativePath(child, root) ?: continue
                     if (rel == suffix || rel.endsWith("/$suffix")) return child
                 }
+            }
+        }
+        return null
+    }
+
+    private fun findDirectoryBySuffix(root: VirtualFile, suffix: String): VirtualFile? {
+        val queue = ArrayDeque<VirtualFile>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val dir = queue.removeFirst()
+            for (child in dir.children) {
+                if (!child.isDirectory) continue
+                val rel = VfsUtilCore.getRelativePath(child, root) ?: continue
+                if (rel == suffix || rel.endsWith("/$suffix")) return child
+                queue.add(child)
             }
         }
         return null
