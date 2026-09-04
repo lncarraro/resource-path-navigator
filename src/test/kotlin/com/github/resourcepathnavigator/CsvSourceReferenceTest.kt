@@ -2,6 +2,7 @@ package com.github.resourcepathnavigator
 
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiPolyVariantReference
 import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -91,6 +92,77 @@ class CsvSourceReferenceTest : BasePlatformTestCase() {
             "Descriptive text column should not resolve",
             ref == null || ref.resolve() == null
         )
+    }
+
+    fun `test resolves directory path with single file to that file directly`() {
+        myFixture.addFileToProject(
+            "resources/scenarios/exame/failure/02-parcial-exame-inexistente/actual.json", "{}"
+        )
+
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({
+                    "há sucesso e falha funcional, failure/02-parcial-exame-inexis<caret>tente"
+                })
+                void test(String desc, String fixture) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference at caret for directory path", ref)
+        val resolved = ref!!.resolve()
+        assertNotNull("Single-file directory should resolve directly to the file", resolved)
+        assertEquals("actual.json", (resolved as PsiFile).name)
+    }
+
+    fun `test resolves directory path with multiple files to all files`() {
+        myFixture.addFileToProject(
+            "resources/scenarios/exame/failure/02-parcial-exame-inexistente/actual.json", "{}"
+        )
+        myFixture.addFileToProject(
+            "resources/scenarios/exame/failure/02-parcial-exame-inexistente/expected.json", "{}"
+        )
+
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({
+                    "há sucesso e falha funcional, failure/02-parcial-exame-inexis<caret>tente"
+                })
+                void test(String desc, String fixture) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference at caret", ref)
+
+        val polyRef = ref as PsiPolyVariantReference
+        val results = polyRef.multiResolve(false)
+        assertEquals("Should offer both files in the directory", 2, results.size)
+
+        val names = results.map { (it.element as PsiFile).name }.toSet()
+        assertEquals(setOf("actual.json", "expected.json"), names)
+    }
+
+    fun `test resolves multiple directory paths across CsvSource rows`() {
+        myFixture.addFileToProject("resources/scenarios/exame/failure/02-parcial-exame-inexistente/actual.json", "{}")
+        myFixture.addFileToProject("resources/scenarios/exame/failure/03-falha-total/actual.json", "{}")
+
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({
+                    "há sucesso e falha funcional, failure/02-parcial-exame-inexistente",
+                    "todos falham por regra funcional, failure/03-falha-to<caret>tal"
+                })
+                void test(String desc, String fixture) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference at caret for second row directory path", ref)
+        assertEquals("actual.json", (ref!!.resolve() as PsiFile).name)
     }
 
     fun `test CsvSource path with no matching file does not resolve`() {
