@@ -145,6 +145,35 @@ class CsvSourceReferenceTest : BasePlatformTestCase() {
         assertEquals(setOf("actual.json", "expected.json"), names)
     }
 
+    fun `test resolves bare scenario directory name to its files`() {
+        myFixture.addFileToProject(
+            "resources/scenarios/agendamento/create/failure/01-campos-obrigatorios/actual.json", "{}"
+        )
+        myFixture.addFileToProject(
+            "resources/scenarios/agendamento/create/failure/01-campos-obrigatorios/expected.json", "{}"
+        )
+
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource({
+                    "campos obrigatórios ausentes, 01-campos-obrig<caret>atorios"
+                })
+                void test(String testCase, String scenario) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference at caret for bare scenario directory name", ref)
+
+        val polyRef = ref as PsiPolyVariantReference
+        val results = polyRef.multiResolve(false)
+        assertEquals("Should offer both files in the scenario directory", 2, results.size)
+
+        val names = results.map { (it.element as PsiFile).name }.toSet()
+        assertEquals(setOf("actual.json", "expected.json"), names)
+    }
+
     fun `test resolves multiple directory paths across CsvSource rows`() {
         myFixture.addFileToProject("resources/scenarios/exame/failure/02-parcial-exame-inexistente/actual.json", "{}")
         myFixture.addFileToProject("resources/scenarios/exame/failure/03-falha-total/actual.json", "{}")
