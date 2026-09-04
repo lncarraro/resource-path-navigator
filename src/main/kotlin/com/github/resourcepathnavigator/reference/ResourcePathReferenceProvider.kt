@@ -83,9 +83,9 @@ class ResourcePathReferenceProvider : PsiReferenceProvider() {
     }
 
     private fun isPathLike(s: String): Boolean {
-        if (!s.contains('/')) return false
         val lastSegment = s.substringAfterLast('/')
-        return RESOURCE_EXTENSIONS.any { s.endsWith(it) } || !lastSegment.contains('.')
+        return RESOURCE_EXTENSIONS.any { s.endsWith(it) } ||
+            !lastSegment.contains('.') && (s.contains('/') || s.none(Char::isWhitespace))
     }
 
     companion object {
