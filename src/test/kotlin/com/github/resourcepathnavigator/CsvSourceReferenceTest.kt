@@ -28,7 +28,9 @@ class CsvSourceReferenceTest : BasePlatformTestCase() {
             @Target(ElementType.METHOD)
             @Retention(RetentionPolicy.RUNTIME)
             public @interface CsvSource {
-                String[] value();
+                String[] value() default {};
+                char delimiter() default ',';
+                String textBlock() default "";
             }
             """.trimIndent()
         )
@@ -58,6 +60,121 @@ class CsvSourceReferenceTest : BasePlatformTestCase() {
         val ref = myFixture.getReferenceAtCaretPosition()
         assertNotNull("Expected a reference at caret", ref)
         assertEquals("actual.json", (ref!!.resolve() as PsiFile).name)
+    }
+
+    fun `test resolves SQL column with pipe delimiter`() {
+        myFixture.addFileToProject("resources/fixtures/create/02-semanal.sql", "-- setup")
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource(value = { "parametrização semanal | 02-semanal | 02-sema<caret>nal.sql" }, delimiter = '|')
+                void test(String testCase, String scenario, String sqlFixture) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference for a pipe-separated SQL column", ref)
+        assertEquals("02-semanal.sql", (ref!!.resolve() as PsiFile).name)
+    }
+
+    fun `test navigates second row scenario in indented pipe text block`() {
+        myFixture.addFileToProject("resources/scenarios/create/02-semanal/actual.json", "{}")
+        myFixture.addFileToProject("resources/scenarios/create/02-semanal/expected.json", "{}")
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource(delimiter = '|', textBlock = ${"\"\"\""}
+                        primeiro cenário | 01-semanal | ''
+                        segundo cenário  | 02-sema<caret>nal | 02-semanal.sql
+                        ${"\"\"\""})
+                void test(String testCase, String scenario, String sqlFixture) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference on the second text block row", ref)
+        assertEquals("02-semanal", ref!!.rangeInElement.substring(ref.element.text))
+        val files = (ref as PsiPolyVariantReference).multiResolve(false).map { (it.element as PsiFile).name }.toSet()
+        assertEquals(setOf("actual.json", "expected.json"), files)
+    }
+
+    fun `test navigates quoted SQL column in comma text block`() {
+        myFixture.addFileToProject("resources/fixtures/create/02-semanal.sql", "-- setup")
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource(textBlock = ${"\"\"\""}
+                        'primeiro, cenário', '01-semanal.sql'
+                        'segundo, cenário', '02-sema<caret>nal.sql'
+                        ${"\"\"\""})
+                void test(String testCase, String sqlFixture) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference on a quoted comma-separated column", ref)
+        assertEquals("02-semanal.sql", ref!!.rangeInElement.substring(ref.element.text))
+        assertEquals("02-semanal.sql", (ref.resolve() as PsiFile).name)
+    }
+
+    fun `test uses method paths to disambiguate a scenario column`() {
+        myFixture.addFileToProject("resources/scenarios/other/01-campos-obrigatorios/actual.json", "{}")
+        myFixture.addFileToProject("resources/scenarios/parametrizacoes/create/failure/01-campos-obrigatorios/actual.json", "{}")
+        myFixture.addFileToProject("resources/scenarios/parametrizacoes/create/failure/01-campos-obrigatorios/expected.json", "{}")
+        myFixture.addFileToProject("resources/fixtures/create/01-setup.sql", "-- setup")
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource(delimiter = '|', textBlock = ${"\"\"\""}
+                        campos obrigatórios | 01-campos-obrig<caret>atorios | 01-setup.sql
+                        ${"\"\"\""})
+                void test(String testCase, String scenario, String sqlFixture) {
+                    String scenarioPath = "scenarios/parametrizacoes/create/failure/" + scenario;
+                    String fixturePath = "fixtures/create/";
+                    use(scenarioPath + "/actual.json");
+                    use(scenarioPath + "/expected.json");
+                    use(fixturePath + sqlFixture);
+                }
+                void use(String path) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected a reference on the scenario column", ref)
+        val paths = (ref as PsiPolyVariantReference).multiResolve(false).map {
+            (it.element as PsiFile).virtualFile.path.removePrefix(resourceRoot.path + "/")
+        }.toSet()
+        assertEquals(setOf(
+            "scenarios/parametrizacoes/create/failure/01-campos-obrigatorios/actual.json",
+            "scenarios/parametrizacoes/create/failure/01-campos-obrigatorios/expected.json"
+        ), paths)
+    }
+
+    fun `test navigates SQL column through its local fixture path and skips empty fixtures`() {
+        myFixture.addFileToProject("resources/other/02-semanal.sql", "-- unrelated")
+        myFixture.addFileToProject("resources/fixtures/parametrizacoes/create/02-semanal.sql", "-- setup")
+        myFixture.configureByText("TestClass.java", """
+            import org.junit.jupiter.params.provider.CsvSource;
+            class TestClass {
+                @CsvSource(delimiter = '|', textBlock = ${"\"\"\""}
+                        sem fixture | 01-semanal | ''
+                        com fixture | 02-semanal | 02-sema<caret>nal.sql
+                        ${"\"\"\""})
+                void test(String testCase, String scenario, String sqlFixture) {
+                    String fixturePath = "fixtures/parametrizacoes/create/";
+                    if (!sqlFixture.isBlank()) executeSqlScript(fixturePath + sqlFixture);
+                }
+                void executeSqlScript(String path) {}
+            }
+        """.trimIndent())
+
+        val ref = myFixture.getReferenceAtCaretPosition()
+        assertNotNull("Expected SQL navigation using the method's fixture path", ref)
+        assertEquals("fixtures/parametrizacoes/create/02-semanal.sql",
+            (ref!!.resolve() as PsiFile).virtualFile.path.removePrefix(resourceRoot.path + "/"))
+        assertTrue("An empty fixture must not have a resource reference", ref.element.references.none {
+            it.rangeInElement.substring(it.element.text) == "''"
+        })
     }
 
     fun `test resolves multiple rows each with a path column`() {
