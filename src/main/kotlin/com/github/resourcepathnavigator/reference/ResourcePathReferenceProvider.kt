@@ -3,6 +3,8 @@ package com.github.resourcepathnavigator.reference
 import com.github.resourcepathnavigator.util.ResourceFileResolver
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.*
+import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.util.PsiUtil
 import com.intellij.util.ProcessingContext
 
 class ResourcePathReferenceProvider : PsiReferenceProvider() {
@@ -36,15 +38,53 @@ class ResourcePathReferenceProvider : PsiReferenceProvider() {
 
     private fun buildConcatReference(literal: PsiLiteralExpression): Array<PsiReference> {
         val rootExpr = findRootConcatExpression(literal)
-        val helper = JavaPsiFacade.getInstance(literal.project).constantEvaluationHelper
-        val fullPath = helper.computeConstantExpression(rootExpr) as? String
-            ?: return PsiReference.EMPTY_ARRAY
-
-        val file = ResourceFileResolver.resolveToFile(literal.project, fullPath)
-            ?: return PsiReference.EMPTY_ARRAY
+        val fullPath = evaluatePath(rootExpr, emptyMap(), emptySet())
+        val paths = if (fullPath != null) {
+            listOf(fullPath)
+        } else {
+            val method = PsiTreeUtil.getParentOfType(literal, PsiMethod::class.java)
+                ?: return PsiReference.EMPTY_ARRAY
+            val annotation = method.modifierList.annotations.firstOrNull {
+                it.qualifiedName?.endsWith(".CsvSource") == true
+            } ?: return PsiReference.EMPTY_ARRAY
+            CsvSourceValues.rows(annotation).mapNotNull { row ->
+                val parameters = method.parameterList.parameters.zip(row.map { it.value }).toMap()
+                evaluatePath(rootExpr, parameters, emptySet())
+            }.distinct()
+        }
+        val files = paths.mapNotNull { ResourceFileResolver.resolveToFile(literal.project, it) }.distinct()
+        if (files.isEmpty()) return PsiReference.EMPTY_ARRAY
 
         val range = TextRange(1, literal.textLength - 1)
-        return arrayOf(ResourcePathReference(literal, range) { listOf(file) })
+        return arrayOf(ResourcePathReference(literal, range) { files })
+    }
+
+    private fun evaluatePath(
+        expression: PsiExpression,
+        parameters: Map<PsiParameter, String>,
+        visited: Set<PsiVariable>
+    ): String? {
+        val helper = JavaPsiFacade.getInstance(expression.project).constantEvaluationHelper
+        val constant = helper.computeConstantExpression(expression) as? String
+        if (constant != null) return constant
+        return when (expression) {
+            is PsiReferenceExpression -> {
+                val variable = expression.resolve() as? PsiVariable ?: return null
+                if (variable in visited) return null
+                if (variable !is PsiLocalVariable && variable !is PsiParameter) return null
+                val scope = PsiUtil.getVariableCodeBlock(variable, null) ?: return null
+                if (PsiTreeUtil.findChildrenOfType(scope, PsiReferenceExpression::class.java).any {
+                    it.resolve() == variable && PsiUtil.isAccessedForWriting(it)
+                }) return null
+                if (variable is PsiParameter) parameters[variable]
+                else variable.initializer?.let { evaluatePath(it, parameters, visited + variable) }
+            }
+            is PsiPolyadicExpression -> {
+                if (expression.operationTokenType != JavaTokenType.PLUS) return null
+                expression.operands.map { evaluatePath(it, parameters, visited) ?: return null }.joinToString("")
+            }
+            else -> null
+        }
     }
 
     private fun findRootConcatExpression(expr: PsiExpression): PsiExpression {
@@ -61,25 +101,30 @@ class ResourcePathReferenceProvider : PsiReferenceProvider() {
     }
 
     private fun buildCsvSourceReferences(literal: PsiLiteralExpression): Array<PsiReference> {
-        val value = literal.value as? String ?: return PsiReference.EMPTY_ARRAY
-        val refs = mutableListOf<PsiReference>()
-        var posInValue = 0
-
-        value.split(",").forEach { rawCol ->
-            val trimmed = rawCol.trim()
-            if (isPathLike(trimmed)) {
-                val trimOffset = rawCol.indexOf(trimmed)
-                val startInValue = posInValue + trimOffset
-                // +1 to account for the opening quote of the string literal element
-                val rangeInElement = TextRange(startInValue + 1, startInValue + trimmed.length + 1)
-                refs.add(ResourcePathReference(literal, rangeInElement) {
-                    ResourceFileResolver.resolveAll(literal.project, trimmed)
-                })
+        val annotation = PsiTreeUtil.getParentOfType(literal, PsiAnnotation::class.java)!!
+        val method = PsiTreeUtil.getParentOfType(annotation, PsiMethod::class.java)
+        val parameters = method?.parameterList?.parameters.orEmpty()
+        val expressions = method?.body?.let {
+            PsiTreeUtil.findChildrenOfType(it, PsiPolyadicExpression::class.java)
+                .filter { expression -> expression.operationTokenType == JavaTokenType.PLUS }
+        }.orEmpty()
+        return CsvSourceValues.rows(literal, annotation).flatMap { row ->
+            val bindings = parameters.zip(row.map { it.value }).toMap()
+            row.mapIndexedNotNull { index, cell ->
+                if (cell.value.isEmpty() || !isPathLike(cell.value)) return@mapIndexedNotNull null
+                val parameter = parameters.getOrNull(index)
+                val paths = if (parameter == null) emptyList() else expressions.mapNotNull { expression ->
+                    // A coluna só aponta para caminhos que dependem de seu próprio parâmetro.
+                    if (evaluatePath(expression, bindings - parameter, emptySet()) == null)
+                        evaluatePath(expression, bindings, emptySet())
+                    else null
+                }.distinct()
+                ResourcePathReference(literal, cell.range) {
+                    if (paths.isEmpty()) ResourceFileResolver.resolveAll(literal.project, cell.value)
+                    else paths.flatMap { ResourceFileResolver.resolveAll(literal.project, it) }.distinct()
+                }
             }
-            posInValue += rawCol.length + 1 // +1 for the comma separator
-        }
-
-        return refs.toTypedArray()
+        }.toTypedArray()
     }
 
     private fun isPathLike(s: String): Boolean {
